@@ -2,6 +2,7 @@ import math
 
 import torch
 
+from einops import rearrange
 from torch import nn
 from torch.nn.functional import scaled_dot_product_attention
 
@@ -74,8 +75,6 @@ class MLP(nn.Module):
 class MultiheadSelfAttention(nn.Module):
     def __init__(self, model_dim, heads_num, dropout_p, is_causal):
         super().__init__()
-        if heads_num <= 0 or model_dim % heads_num != 0:
-            raise ValueError("model_dim must be divisible by a positive heads_num")
 
         self.model_dim = model_dim
         self.heads_num = heads_num
@@ -89,17 +88,16 @@ class MultiheadSelfAttention(nn.Module):
     def forward(
             self, x: torch.Tensor,
         ) -> torch.Tensor:
-        batch_size, seq_len, _ = x.shape
         qkv = self.qkv_proj(x).chunk(3, dim=-1)
         q, k, v = (
-            t.reshape(batch_size, seq_len, self.heads_num, -1).transpose(1, 2)
+            rearrange(t, "... t (h d) -> ... h t d", h=self.heads_num)
             for t in qkv
         )
-        
         dropout_p = self.dropout_p if self.training else 0.0
-        x = scaled_dot_product_attention(
-            q, k, v, dropout_p=dropout_p, is_causal=self.is_causal,
+        
+        x = rearrange(
+            scaled_dot_product_attention(q, k, v, dropout_p=dropout_p, is_causal=self.is_causal),
+            "... h t d -> ... t (h d)",
         )
-        x = x.transpose(1, 2).reshape(batch_size, seq_len, self.model_dim)
 
         return self.out_dropout(self.out_proj(x))
