@@ -55,13 +55,15 @@ class MLP(nn.Module):
             self, 
             input_dim, 
             hidden_dim, 
-            output_dim, 
-            activation_fn=nn.GELU, 
+            output_dim,
+            norm_fn=nn.Identity,
+            activation_fn=nn.GELU,
             dropout_p=0.0,
         ):
         super().__init__()
         self.mlp = nn.Sequential(
             nn.Linear(input_dim, hidden_dim),
+            norm_fn(hidden_dim),
             activation_fn(),
             nn.Dropout(dropout_p),
             nn.Linear(hidden_dim, output_dim),
@@ -70,6 +72,18 @@ class MLP(nn.Module):
 
     def forward(self, x):
         return self.mlp(x)
+
+
+class ActionEmbedder(nn.Module):
+    def __init__(self, input_dim=10, hidden_dim=10, emb_dim=10, mlp_scale=4):
+        super().__init__()
+        self.input_proj = nn.Linear(input_dim, hidden_dim)
+        self.mlp = MLP(
+            hidden_dim, mlp_scale * emb_dim, emb_dim, activation_fn=nn.SiLU,
+        )
+
+    def forward(self, x):
+        return self.mlp(self.input_proj(x.float()))
 
 
 class MultiheadSelfAttention(nn.Module):
