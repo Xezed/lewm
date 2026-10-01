@@ -3,7 +3,7 @@ import torch
 from einops import rearrange
 from torch import nn
 
-from .transformer import TransformerBlock, init_linear_weights
+from .transformer import TransformerBlock
 
 
 class ViT(nn.Module):
@@ -38,13 +38,6 @@ class ViT(nn.Module):
             for _ in range(depth)
         ])
         self.norm = nn.LayerNorm(model_dim)
-        self.apply(init_linear_weights)
-        patch_std = (in_channels * patch_size ** 2 + model_dim) ** -0.5
-        nn.init.trunc_normal_(
-            self.patch_embed.weight,
-            std=patch_std, a=-3 * patch_std, b=3 * patch_std,
-        )
-        nn.init.zeros_(self.patch_embed.bias)
         nn.init.trunc_normal_(self.cls_token, std=0.02)
         nn.init.trunc_normal_(self.pos_embed, std=0.02)
 

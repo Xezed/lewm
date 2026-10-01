@@ -1,19 +1,8 @@
-import math
-
 import torch
 
 from einops import rearrange
 from torch import nn
 from torch.nn.functional import scaled_dot_product_attention
-
-
-def init_linear_weights(module):
-    if isinstance(module, nn.Linear):
-        out_features, in_features = module.weight.shape
-        std = math.sqrt(1 / (in_features + out_features))
-        nn.init.trunc_normal_(module.weight, std=std, a=-3 * std, b=3 * std)
-        if module.bias is not None:
-            nn.init.zeros_(module.bias)
 
 
 class TransformerBlock(nn.Module):
@@ -50,6 +39,8 @@ class TransformerAdaLNZeroBlock(TransformerBlock):
         self.norm1 = nn.LayerNorm(model_dim, elementwise_affine=False)
         self.norm2 = nn.LayerNorm(model_dim, elementwise_affine=False)
         self.modulation = nn.Sequential(nn.SiLU(), nn.Linear(model_dim, 6 * model_dim))
+        nn.init.zeros_(self.modulation[-1].weight)
+        nn.init.zeros_(self.modulation[-1].bias)
 
     def forward(self, x, c):
         shift_attn, scale_attn, gate_attn, shift_mlp, scale_mlp, gate_mlp = (
