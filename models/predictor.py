@@ -1,7 +1,7 @@
 import torch
 from torch import nn
 
-from .transformer import TransformerAdaLNZeroBlock, init_linear_weights
+from .transformer import TransformerAdaLNZeroBlock
 
 
 class Predictor(nn.Module):
@@ -25,12 +25,6 @@ class Predictor(nn.Module):
             for _ in range(depth)
         ])
         self.norm = nn.LayerNorm(model_dim)
-        self.apply(init_linear_weights)
-
-        # Restore zeros in AdaLNZeroBlock after .apply().
-        for block in self.blocks:
-            nn.init.zeros_(block.modulation[-1].weight)
-            nn.init.zeros_(block.modulation[-1].bias)
 
     def forward(self, x, actions):
         x = x + self.pos_embed[:, :x.shape[1]]
