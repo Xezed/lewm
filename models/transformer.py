@@ -20,7 +20,11 @@ class TransformerBlock(nn.Module):
         self.norm1 = nn.LayerNorm(model_dim)
         self.norm2 = nn.LayerNorm(model_dim)
         self.mhsa = MultiheadSelfAttention(
-            model_dim, heads_num, dropout_p, is_causal, qkv_bias=qkv_bias,
+            model_dim, 
+            heads_num, 
+            dropout_p, 
+            is_causal, 
+            qkv_bias=qkv_bias,
             head_dim=head_dim,
         )
         self.mlp = MLP(model_dim, mlp_dim, model_dim, dropout_p=dropout_p)
@@ -32,19 +36,32 @@ class TransformerBlock(nn.Module):
 
 
 class TransformerAdaLNZeroBlock(TransformerBlock):
-    def __init__(self, model_dim, heads_num, mlp_dim, dropout_p=0.0, is_causal=True,
-                 head_dim=None):
-        super().__init__(model_dim, heads_num, mlp_dim, dropout_p, is_causal,
-                         head_dim=head_dim)
+    def __init__(
+            self, 
+            model_dim, 
+            heads_num, 
+            mlp_dim, 
+            dropout_p=0.0, 
+            is_causal=True,
+            head_dim=None,
+        ):
+        super().__init__(
+            model_dim, 
+            heads_num, 
+            mlp_dim, 
+            dropout_p, 
+            is_causal,
+            head_dim=head_dim,
+        )
         self.norm1 = nn.LayerNorm(model_dim, elementwise_affine=False)
         self.norm2 = nn.LayerNorm(model_dim, elementwise_affine=False)
         self.modulation = nn.Sequential(nn.SiLU(), nn.Linear(model_dim, 6 * model_dim))
         nn.init.zeros_(self.modulation[-1].weight)
         nn.init.zeros_(self.modulation[-1].bias)
 
-    def forward(self, x, c):
+    def forward(self, x, condition):
         shift_attn, scale_attn, gate_attn, shift_mlp, scale_mlp, gate_mlp = (
-            self.modulation(c).chunk(6, dim=-1)
+            self.modulation(condition).chunk(6, dim=-1)
         )
         attn_input = self.norm1(x) * (1 + scale_attn) + shift_attn
         x = x + gate_attn * self.mhsa(attn_input)
@@ -79,25 +96,32 @@ class MLP(nn.Module):
 class ActionEmbedder(nn.Module):
     def __init__(self, input_dim=10, hidden_dim=10, emb_dim=10, mlp_scale=4):
         super().__init__()
-        self.input_proj = nn.Linear(input_dim, hidden_dim)
+        self.input_proj = nn.Linear(input_dim, hidden_dim) # just as in reference
         self.mlp = MLP(
-            hidden_dim, mlp_scale * emb_dim, emb_dim, activation_fn=nn.SiLU,
+            hidden_dim, 
+            mlp_scale * emb_dim, 
+            emb_dim, 
+            activation_fn=nn.SiLU,
         )
 
     def forward(self, x):
-        return self.mlp(self.input_proj(x.float()))
+        return self.mlp(self.input_proj(x))
 
 
 class MultiheadSelfAttention(nn.Module):
-    def __init__(self, model_dim, heads_num, dropout_p=0.0, is_causal=True,
-                 qkv_bias=False, head_dim=None):
+    def __init__(
+            self, 
+            model_dim, 
+            heads_num, 
+            dropout_p=0.0, 
+            is_causal=True,
+            qkv_bias=False, 
+            head_dim=None,
+        ):
         super().__init__()
-
-        self.model_dim = model_dim
         self.heads_num = heads_num
         self.dropout_p = dropout_p
         self.is_causal = is_causal
-
         attention_dim = model_dim if head_dim is None else heads_num * head_dim
         self.qkv_proj = nn.Linear(model_dim, attention_dim * 3, bias=qkv_bias)
         self.out_proj = nn.Linear(attention_dim, model_dim)
@@ -112,10 +136,8 @@ class MultiheadSelfAttention(nn.Module):
             for t in qkv
         )
         dropout_p = self.dropout_p if self.training else 0.0
-
         x = rearrange(
             scaled_dot_product_attention(q, k, v, dropout_p=dropout_p, is_causal=self.is_causal),
             "... h t d -> ... t (h d)",
         )
-
         return self.out_dropout(self.out_proj(x))

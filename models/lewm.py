@@ -25,12 +25,12 @@ class LeWM(nn.Module):
         self.pred_projector = MLP(model_dim, projector_dim, model_dim, norm_fn=nn.BatchNorm1d)
 
     def forward(self, images, actions):
-        """images: (B, T, C, H, W); actions: (B, T, action_dim)"""
+        """Float32 inputs: images (B, T, C, H, W), actions (B, T, action_dim)."""
 
         batch_size, num_frames = images.shape[:2]
         context_len = num_frames - self.num_preds
         images = rearrange(images, "b t c h w -> (b t) c h w")
-        emb = self.projector(self.encoder(images.float()))
+        emb = self.projector(self.encoder(images))
         emb = rearrange(emb, "(b t) d -> b t d", b=batch_size)
 
         actions = torch.nan_to_num(actions[:, :context_len], nan=0.0)

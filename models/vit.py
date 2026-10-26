@@ -18,15 +18,15 @@ class ViT(nn.Module):
         mlp_ratio=4,
     ):
         super().__init__()
-        self.image_size = image_size
-        self.in_channels = in_channels
-        self.model_dim = model_dim
         self.patch_embed = nn.Conv2d(
-            in_channels, model_dim, kernel_size=patch_size, stride=patch_size,
+            in_channels, 
+            model_dim, 
+            kernel_size=patch_size, 
+            stride=patch_size,
         )
-        self.cls_token = nn.Parameter(torch.zeros(1, 1, model_dim))
+        self.cls_token = nn.Parameter(torch.empty(1, 1, model_dim))
         num_patches = (image_size // patch_size) ** 2
-        self.pos_embed = nn.Parameter(torch.zeros(1, num_patches + 1, model_dim))
+        self.pos_embed = nn.Parameter(torch.empty(1, num_patches + 1, model_dim))
         self.blocks = nn.Sequential(*[
             TransformerBlock(
                 model_dim,
@@ -47,4 +47,4 @@ class ViT(nn.Module):
         cls_token = self.cls_token.expand(x.shape[0], -1, -1)
         x = torch.cat((cls_token, x), dim=1)
         x = x + self.pos_embed
-        return self.norm(self.blocks(x))[:, 0]
+        return self.norm(self.blocks(x)[:, 0])

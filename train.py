@@ -8,7 +8,8 @@ import shutil
 
 import h5py
 import torch
-from torch.utils.data import DataLoader, RandomSampler
+import torch.nn.functional as F
+from torch.utils.data import DataLoader
 
 from datasets.hdf5 import HDF5Dataset
 from losses import SIGReg
@@ -19,7 +20,7 @@ from models.vit import ViT
 
 @dataclass
 class Config:
-    dataset: str = "data/pusht_expert_train.h5"
+    dataset_path: str = "data/pusht_expert_train.h5"
     output_dir: str = "runs/lewm"
     seed: int = 3072
     epochs: int = 100
@@ -47,57 +48,49 @@ class Config:
     sigreg_weight: float = 0.09
     knots: int = 17
     num_proj: int = 1024
-    max_batches: int = 0  # Nonzero limits both train and validation for smoke tests.
-    log_every: int = 50
+    max_batches: int = 0  # nonzero for smoke test
 
     @property
-    def num_steps(self) -> int:
+    def num_frames(self) -> int:
         return self.history_size + self.num_preds
 
 
-def split_episodes(config, shuffle_generator):
-    with h5py.File(config.dataset, "r") as file:
-        episode_lengths = torch.from_numpy(file["ep_len"][:])
-    window_span = config.num_steps * config.frameskip
-    eligible_episodes = torch.where(episode_lengths >= window_span)[0]
-    order = torch.randperm(len(eligible_episodes), generator=shuffle_generator)
-    shuffled_episodes = eligible_episodes[order]
-    train_count = int(len(shuffled_episodes) * config.train_split)
-    return shuffled_episodes[:train_count].tolist(), shuffled_episodes[train_count:].tolist()
+def split_episodes(config):
+    with h5py.File(config.dataset_path, "r") as file:
+        ep_lengths = torch.from_numpy(file["ep_len"][:])
+    window_span = config.num_frames * config.frameskip
+    eligible_ep_ids = torch.where(ep_lengths >= window_span)[0]
+    order = torch.randperm(len(eligible_ep_ids))
+    shuffled_ep_ids = eligible_ep_ids[order]
+    train_count = int(len(shuffled_ep_ids) * config.train_split)
+    return shuffled_ep_ids[:train_count].tolist(), shuffled_ep_ids[train_count:].tolist()
 
 
 def build_loaders(config, checkpoint=None):
-    shuffle_generator = torch.Generator().manual_seed(config.seed)
-    if checkpoint is None:
-        train_episodes, val_episodes = split_episodes(config, shuffle_generator)
-        action_stats = None
-    else:
-        train_episodes, val_episodes = checkpoint["train_episodes"], checkpoint["val_episodes"]
+    if checkpoint:
+        train_ep_ids, val_ep_ids = checkpoint["train_ep_ids"], checkpoint["val_ep_ids"]
         action_stats = checkpoint["action_stats"]
-    dataset_options = dict(path=config.dataset, num_steps=config.num_steps, frameskip=config.frameskip)
-    train_dataset = HDF5Dataset(**dataset_options, episode_ids=train_episodes, action_stats=action_stats)
+    else:
+        train_ep_ids, val_ep_ids = split_episodes(config)
+        action_stats = None
+
+    dataset_options = dict(path=config.dataset_path, num_frames=config.num_frames, frameskip=config.frameskip)
+    train_dataset = HDF5Dataset(**dataset_options, episode_ids=train_ep_ids, action_stats=action_stats)
     val_dataset = HDF5Dataset(
-        **dataset_options, episode_ids=val_episodes,
+        **dataset_options,
+        episode_ids=val_ep_ids,
         action_stats=(train_dataset.action_mean, train_dataset.action_std),
     )
-    # Keep shuffle RNG separate from worker seeding so resume doesn't depend on
-    # whether persistent workers have already been started.
-    sampler = RandomSampler(train_dataset, generator=shuffle_generator)
     loader_options = dict(
-        batch_size=config.batch_size, num_workers=config.num_workers,
+        batch_size=config.batch_size,
+        num_workers=config.num_workers,
         pin_memory=torch.cuda.is_available(),
+        drop_last=True,
+        multiprocessing_context="spawn" if config.num_workers else None,
     )
-    if config.num_workers:
-        loader_options.update(persistent_workers=True, prefetch_factor=2, multiprocessing_context="spawn")
-    train_loader = DataLoader(
-        train_dataset, sampler=sampler, drop_last=True,
-        generator=torch.Generator().manual_seed(config.seed + 1), **loader_options,
-    )
-    val_loader = DataLoader(
-        val_dataset, shuffle=False, drop_last=False,
-        generator=torch.Generator().manual_seed(config.seed + 2), **loader_options,
-    )
-    return train_loader, val_loader, shuffle_generator
+    train_loader = DataLoader(train_dataset, shuffle=True, **loader_options)
+    val_loader = DataLoader(val_dataset, shuffle=False, **loader_options)
+    return train_loader, val_loader
 
 
 def build_model(config, action_dim):
@@ -142,45 +135,35 @@ def build_scheduler(optimizer, total_steps, warmup_fraction):
 
 
 def run_epoch(model, sigreg, loader, config, device, optimizer=None, scheduler=None):
-    training = optimizer is not None
-    model.train(training)
-    metric_totals = dict(loss=0.0, pred_loss=0.0, sigreg_loss=0.0)
-    sample_count = 0
-    batches = islice(loader, config.max_batches) if config.max_batches else loader
-    with torch.set_grad_enabled(training):
-        for batch_index, batch in enumerate(batches, 1):
-            images = batch["image"].to(device, non_blocking=True)
-            actions = batch["action"].to(device, non_blocking=True)
-            if training:
-                optimizer.zero_grad()
-            with torch.autocast(device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"):
-                output = model(images, actions)
-                target = output["emb"][:, config.num_preds:]
-                prediction_loss = (output["pred"].float() - target.float()).square().mean()
-                regularization_loss = sigreg(output["emb"])
-                loss = prediction_loss + config.sigreg_weight * regularization_loss
-            if training:
-                loss.backward()
-                torch.nn.utils.clip_grad_norm_(model.parameters(), config.grad_clip)
-                optimizer.step()
-                scheduler.step()
-            batch_size = images.shape[0]
-            sample_count += batch_size
-            batch_metrics = {
-                "loss": loss, "pred_loss": prediction_loss, "sigreg_loss": regularization_loss,
-            }
-            for name, value in batch_metrics.items():
-                metric_totals[name] += value.detach().item() * batch_size
-            if training and config.log_every and batch_index % config.log_every == 0:
-                print(f"  batch {batch_index}: loss={metric_totals['loss'] / sample_count:.5f}", flush=True)
-    return {name: total / sample_count for name, total in metric_totals.items()}
+    is_training = optimizer is not None
+    model.train(is_training)
+    metric_totals = dict(total_loss=0.0, pred_loss=0.0, sigreg_loss=0.0)
+    num_batches = config.max_batches or len(loader)
+    for batch in islice(loader, num_batches):
+        images = batch["image"].to(device, non_blocking=True)
+        actions = batch["action"].to(device, non_blocking=True)
+        if is_training:
+            optimizer.zero_grad()
+        with torch.autocast(device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"):
+            output = model(images, actions)
+            target = output["emb"][:, config.num_preds:]
+            pred_loss = F.mse_loss(output["pred"], target)
+            sigreg_loss = sigreg(output["emb"]) * config.sigreg_weight
+            total_loss = pred_loss + sigreg_loss
+        if is_training:
+            total_loss.backward()
+            torch.nn.utils.clip_grad_norm_(model.parameters(), config.grad_clip)
+            optimizer.step()
+            scheduler.step()
+        metric_totals["total_loss"] += total_loss.item()
+        metric_totals["pred_loss"] += pred_loss.item()
+        metric_totals["sigreg_loss"] += sigreg_loss.item()
+    return {name: total / num_batches for name, total in metric_totals.items()}
 
 
+@torch.no_grad()
 def evaluate(model, sigreg, loader, config, device):
-    # Fix validation projections without advancing training's random stream.
-    cuda_devices = []
-    if device.type == "cuda":
-        cuda_devices = [device.index if device.index is not None else torch.cuda.current_device()]
+    cuda_devices = [device] if device.type == "cuda" else []
     with torch.random.fork_rng(devices=cuda_devices):
         torch.random.default_generator.manual_seed(config.seed + 3)
         if device.type == "cuda":
@@ -192,7 +175,6 @@ def evaluate(model, sigreg, loader, config, device):
 def save_checkpoint(
         path, 
         model, 
-        sigreg, 
         optimizer, 
         scheduler, 
         config, 
@@ -200,21 +182,18 @@ def save_checkpoint(
         best_val_loss,
         train_dataset,
         val_dataset, 
-        shuffle_generator,
         is_best_epoch,
     ):
     checkpoint = dict(
         model=model.state_dict(),
-        sigreg=sigreg.state_dict(),
         optimizer=optimizer.state_dict(),
         scheduler=scheduler.state_dict(),
         config=asdict(config),
         epoch=epoch,
         best_val=best_val_loss,
-        train_episodes=train_dataset.episode_ids.tolist(),
-        val_episodes=val_dataset.episode_ids.tolist(),
+        train_ep_ids=train_dataset.episode_ids.tolist(),
+        val_ep_ids=val_dataset.episode_ids.tolist(),
         action_stats=(train_dataset.action_mean, train_dataset.action_std),
-        sampler_rng=shuffle_generator.get_state(),
         torch_rng=torch.get_rng_state(),
         cuda_rng=torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None,
     )
@@ -226,7 +205,7 @@ def save_checkpoint(
 def run(config, checkpoint=None):
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     torch.manual_seed(config.seed)
-    train_loader, val_loader, shuffle_generator = build_loaders(config, checkpoint)
+    train_loader, val_loader = build_loaders(config, checkpoint)
     model = build_model(config, train_loader.dataset.action_dim).to(device)
     sigreg = SIGReg(config.knots, config.num_proj).to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=config.lr, weight_decay=config.weight_decay)
@@ -236,19 +215,15 @@ def run(config, checkpoint=None):
 
     if checkpoint:
         model.load_state_dict(checkpoint["model"])
-        sigreg.load_state_dict(checkpoint["sigreg"])
         optimizer.load_state_dict(checkpoint["optimizer"])
         scheduler.load_state_dict(checkpoint["scheduler"])
         start_epoch, best_val_loss = checkpoint["epoch"], checkpoint["best_val"]
-        shuffle_generator.set_state(checkpoint["sampler_rng"])
         torch.set_rng_state(checkpoint["torch_rng"])
         if checkpoint["cuda_rng"]:
             torch.cuda.set_rng_state_all(checkpoint["cuda_rng"])
 
     output_dir = Path(config.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
-    (output_dir / "config.json").write_text(json.dumps(asdict(config), indent=2) + "\n")
-
     for epoch in range(start_epoch, config.epochs):
         epoch_start_lr = optimizer.param_groups[0]["lr"]
         train_metrics = run_epoch(
@@ -264,13 +239,12 @@ def run(config, checkpoint=None):
         record = dict(epoch=epoch + 1, lr=epoch_start_lr, train=train_metrics, val=val_metrics)
         with (output_dir / "metrics.jsonl").open("a") as file:
             file.write(json.dumps(record) + "\n")
-        is_best_epoch = val_metrics["loss"] < best_val_loss
-        best_val_loss = min(best_val_loss, val_metrics["loss"])
+        is_best_epoch = val_metrics["total_loss"] < best_val_loss
+        best_val_loss = min(best_val_loss, val_metrics["total_loss"])
 
         save_checkpoint(
             output_dir / "latest.pt", 
             model, 
-            sigreg, 
             optimizer, 
             scheduler,
             config,
@@ -278,7 +252,6 @@ def run(config, checkpoint=None):
             best_val_loss, 
             train_loader.dataset, 
             val_loader.dataset, 
-            shuffle_generator,
             is_best_epoch,
         )
     return model
@@ -288,17 +261,20 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--resume", type=Path, help="Resume an epoch checkpoint using its saved config")
     for field in fields(Config):
-        parser.add_argument("--" + field.name.replace("_", "-"), type=type(field.default), default=argparse.SUPPRESS)
+        parser.add_argument(
+            "--" + field.name.replace("_", "-"),
+            type=type(field.default),
+            default=argparse.SUPPRESS,
+        )
     args = vars(parser.parse_args())
-
     if resume_path := args.pop("resume"):
         checkpoint = torch.load(resume_path, map_location="cpu", weights_only=True)
-        values = checkpoint["config"].copy()
+        configs = checkpoint["config"].copy()
     else:
         checkpoint = None
-        values = {}
-    values.update(args)
-    run(Config(**values), checkpoint)
+        configs = {}
+    configs.update(args)
+    run(Config(**configs), checkpoint)
 
 
 if __name__ == "__main__":

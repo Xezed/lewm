@@ -19,8 +19,12 @@ class Predictor(nn.Module):
         self.pos_embed = nn.Parameter(torch.randn(1, num_frames, model_dim))
         self.blocks = nn.ModuleList([
             TransformerAdaLNZeroBlock(
-                model_dim, heads_num, mlp_dim, dropout_p,
-                is_causal=True, head_dim=head_dim,
+                model_dim, 
+                heads_num, 
+                mlp_dim, 
+                dropout_p,
+                is_causal=True, 
+                head_dim=head_dim,
             )
             for _ in range(depth)
         ])
