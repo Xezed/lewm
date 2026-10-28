@@ -1,5 +1,3 @@
-import torch
-
 from einops import rearrange
 from torch import nn
 from torch.nn.functional import scaled_dot_product_attention
@@ -127,9 +125,7 @@ class MultiheadSelfAttention(nn.Module):
         self.out_proj = nn.Linear(attention_dim, model_dim)
         self.out_dropout = nn.Dropout(dropout_p)
 
-    def forward(
-            self, x: torch.Tensor,
-        ) -> torch.Tensor:
+    def forward(self, x):
         qkv = self.qkv_proj(x).chunk(3, dim=-1)
         q, k, v = (
             rearrange(t, "... t (h d) -> ... h t d", h=self.num_heads)
