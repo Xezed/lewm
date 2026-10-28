@@ -10,7 +10,7 @@ class Predictor(nn.Module):
         num_frames=3,
         model_dim=192,
         depth=6,
-        heads_num=16,
+        num_heads=16,
         head_dim=64,
         mlp_dim=2048,
         dropout_p=0.1,
@@ -20,7 +20,7 @@ class Predictor(nn.Module):
         self.blocks = nn.ModuleList([
             TransformerAdaLNZeroBlock(
                 model_dim, 
-                heads_num, 
+                num_heads, 
                 mlp_dim, 
                 dropout_p,
                 is_causal=True, 

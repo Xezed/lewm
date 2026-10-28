@@ -9,7 +9,7 @@ class TransformerBlock(nn.Module):
     def __init__(
             self,
             model_dim,
-            heads_num,
+            num_heads,
             mlp_dim,
             dropout_p=0.0,
             is_causal=True,
@@ -19,9 +19,9 @@ class TransformerBlock(nn.Module):
         super().__init__()
         self.norm1 = nn.LayerNorm(model_dim)
         self.norm2 = nn.LayerNorm(model_dim)
-        self.mhsa = MultiheadSelfAttention(
+        self.attention = MultiheadSelfAttention(
             model_dim, 
-            heads_num, 
+            num_heads,
             dropout_p, 
             is_causal, 
             qkv_bias=qkv_bias,
@@ -30,7 +30,7 @@ class TransformerBlock(nn.Module):
         self.mlp = MLP(model_dim, mlp_dim, model_dim, dropout_p=dropout_p)
 
     def forward(self, x):
-        x = x + self.mhsa(self.norm1(x))
+        x = x + self.attention(self.norm1(x))
         x = x + self.mlp(self.norm2(x))
         return x
 
@@ -39,7 +39,7 @@ class TransformerAdaLNZeroBlock(TransformerBlock):
     def __init__(
             self, 
             model_dim, 
-            heads_num, 
+            num_heads, 
             mlp_dim, 
             dropout_p=0.0, 
             is_causal=True,
@@ -47,7 +47,7 @@ class TransformerAdaLNZeroBlock(TransformerBlock):
         ):
         super().__init__(
             model_dim, 
-            heads_num, 
+            num_heads, 
             mlp_dim, 
             dropout_p, 
             is_causal,
@@ -64,7 +64,7 @@ class TransformerAdaLNZeroBlock(TransformerBlock):
             self.modulation(condition).chunk(6, dim=-1)
         )
         attn_input = self.norm1(x) * (1 + scale_attn) + shift_attn
-        x = x + gate_attn * self.mhsa(attn_input)
+        x = x + gate_attn * self.attention(attn_input)
         mlp_input = self.norm2(x) * (1 + scale_mlp) + shift_mlp
         return x + gate_mlp * self.mlp(mlp_input)
 
@@ -112,17 +112,17 @@ class MultiheadSelfAttention(nn.Module):
     def __init__(
             self, 
             model_dim, 
-            heads_num, 
+            num_heads, 
             dropout_p=0.0, 
             is_causal=True,
             qkv_bias=False, 
             head_dim=None,
         ):
         super().__init__()
-        self.heads_num = heads_num
+        self.num_heads = num_heads
         self.dropout_p = dropout_p
         self.is_causal = is_causal
-        attention_dim = model_dim if head_dim is None else heads_num * head_dim
+        attention_dim = model_dim if head_dim is None else num_heads * head_dim
         self.qkv_proj = nn.Linear(model_dim, attention_dim * 3, bias=qkv_bias)
         self.out_proj = nn.Linear(attention_dim, model_dim)
         self.out_dropout = nn.Dropout(dropout_p)
@@ -132,7 +132,7 @@ class MultiheadSelfAttention(nn.Module):
         ) -> torch.Tensor:
         qkv = self.qkv_proj(x).chunk(3, dim=-1)
         q, k, v = (
-            rearrange(t, "... t (h d) -> ... h t d", h=self.heads_num)
+            rearrange(t, "... t (h d) -> ... h t d", h=self.num_heads)
             for t in qkv
         )
         dropout_p = self.dropout_p if self.training else 0.0

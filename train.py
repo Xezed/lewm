@@ -39,7 +39,7 @@ class Config:
     predictor_heads: int = 16
     head_dim: int = 64
     mlp_dim: int = 2048
-    projector_dim: int = 2048
+    proj_hidden_dim: int = 2048
     dropout_p: float = 0.1
     lr: float = 5e-5
     weight_decay: float = 1e-3
@@ -99,13 +99,13 @@ def build_model(config, action_dim):
         patch_size=config.patch_size,
         model_dim=config.model_dim, 
         depth=config.encoder_depth, 
-        heads_num=config.encoder_heads,
+        num_heads=config.encoder_heads,
     )
     predictor = Predictor(
         num_frames=config.history_size, 
         model_dim=config.model_dim,
         depth=config.predictor_depth, 
-        heads_num=config.predictor_heads,
+        num_heads=config.predictor_heads,
         head_dim=config.head_dim, 
         mlp_dim=config.mlp_dim, 
         dropout_p=config.dropout_p,
@@ -115,7 +115,7 @@ def build_model(config, action_dim):
         predictor, 
         action_dim, 
         model_dim=config.model_dim,
-        projector_dim=config.projector_dim, 
+        proj_hidden_dim=config.proj_hidden_dim,
         num_preds=config.num_preds,
     )
 
@@ -190,7 +190,7 @@ def save_checkpoint(
         scheduler=scheduler.state_dict(),
         config=asdict(config),
         epoch=epoch,
-        best_val=best_val_loss,
+        best_val_loss=best_val_loss,
         train_ep_ids=train_dataset.episode_ids.tolist(),
         val_ep_ids=val_dataset.episode_ids.tolist(),
         action_stats=(train_dataset.action_mean, train_dataset.action_std),
@@ -217,7 +217,7 @@ def run(config, checkpoint=None):
         model.load_state_dict(checkpoint["model"])
         optimizer.load_state_dict(checkpoint["optimizer"])
         scheduler.load_state_dict(checkpoint["scheduler"])
-        start_epoch, best_val_loss = checkpoint["epoch"], checkpoint["best_val"]
+        start_epoch, best_val_loss = checkpoint["epoch"], checkpoint["best_val_loss"]
         torch.set_rng_state(checkpoint["torch_rng"])
         if checkpoint["cuda_rng"]:
             torch.cuda.set_rng_state_all(checkpoint["cuda_rng"])
@@ -269,12 +269,12 @@ def main():
     args = vars(parser.parse_args())
     if resume_path := args.pop("resume"):
         checkpoint = torch.load(resume_path, map_location="cpu", weights_only=True)
-        configs = checkpoint["config"].copy()
+        config_values = checkpoint["config"].copy()
     else:
         checkpoint = None
-        configs = {}
-    configs.update(args)
-    run(Config(**configs), checkpoint)
+        config_values = {}
+    config_values.update(args)
+    run(Config(**config_values), checkpoint)
 
 
 if __name__ == "__main__":

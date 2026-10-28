@@ -39,7 +39,7 @@ class HDF5Dataset(Dataset):
             start_frame = self.all_episode_offsets[episode_id]
             stop_frame = start_frame + self.all_episode_lengths[episode_id]
             selected_rows[start_frame:stop_frame] = True
-        selected_actions = torch.from_numpy(h5_file["action"][selected_rows]).float()
+        selected_actions = torch.from_numpy(h5_file["action"][selected_rows])
         rows_with_nan = torch.isnan(selected_actions).any(dim=1)
         valid_actions = selected_actions[~rows_with_nan]
         mean, std = valid_actions.mean(dim=0), valid_actions.std(dim=0)
@@ -69,7 +69,7 @@ class HDF5Dataset(Dataset):
         pixels = torch.from_numpy(self.file["pixels"][start_frame:stop_frame:self.frameskip])
         images = self.image_transform(pixels.permute(0, 3, 1, 2))
         actions = torch.from_numpy(self.file["action"][start_frame:stop_frame])
-        actions = ((actions - self.action_mean) / self.action_std).float()
+        actions = (actions - self.action_mean) / self.action_std
         return {"image": images, "action": actions.reshape(self.num_frames, -1)}
 
     def close(self):

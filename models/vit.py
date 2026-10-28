@@ -14,7 +14,7 @@ class ViT(nn.Module):
         in_channels=3,
         model_dim=192,
         depth=12,
-        heads_num=3,
+        num_heads=3,
         mlp_ratio=4,
     ):
         super().__init__()
@@ -30,7 +30,7 @@ class ViT(nn.Module):
         self.blocks = nn.Sequential(*[
             TransformerBlock(
                 model_dim,
-                heads_num,
+                num_heads,
                 mlp_dim=int(model_dim * mlp_ratio),
                 is_causal=False, 
                 qkv_bias=True,
