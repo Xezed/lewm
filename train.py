@@ -236,12 +236,13 @@ def run(config, checkpoint=None):
             scheduler=scheduler,
         )
         val_metrics = evaluate(model, sigreg, val_loader, config, device)
+        
         record = dict(epoch=epoch + 1, lr=epoch_start_lr, train=train_metrics, val=val_metrics)
         with (output_dir / "metrics.jsonl").open("a") as file:
             file.write(json.dumps(record) + "\n")
+
         is_best_epoch = val_metrics["total_loss"] < best_val_loss
         best_val_loss = min(best_val_loss, val_metrics["total_loss"])
-
         save_checkpoint(
             output_dir / "latest.pt", 
             model, 
