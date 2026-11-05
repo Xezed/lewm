@@ -66,7 +66,7 @@ class HDF5Dataset(Dataset):
     def __getitem__(self, index):
         start_frame, stop_frame = self._get_window_bounds(index)
         self._open()
-        pixels = torch.from_numpy(self.file["pixels"][start_frame:stop_frame:self.frameskip])
+        pixels = torch.from_numpy(self.file["pixels"][start_frame:stop_frame][::self.frameskip].copy())
         images = self.image_transform(pixels.permute(0, 3, 1, 2))
         actions = torch.from_numpy(self.file["action"][start_frame:stop_frame])
         actions = (actions - self.action_mean) / self.action_std
