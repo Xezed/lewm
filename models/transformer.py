@@ -9,14 +9,16 @@ class TransformerBlock(nn.Module):
             model_dim,
             num_heads,
             mlp_dim,
+            norm_eps,
             dropout_p=0.0,
             is_causal=True,
             qkv_bias=False,
             head_dim=None,
+            norm_affine=True,
         ):
         super().__init__()
-        self.norm1 = nn.LayerNorm(model_dim)
-        self.norm2 = nn.LayerNorm(model_dim)
+        self.norm1 = nn.LayerNorm(model_dim, eps=norm_eps, elementwise_affine=norm_affine)
+        self.norm2 = nn.LayerNorm(model_dim, eps=norm_eps, elementwise_affine=norm_affine)
         self.attention = MultiheadSelfAttention(
             model_dim, 
             num_heads,
@@ -42,17 +44,22 @@ class TransformerAdaLNZeroBlock(TransformerBlock):
             dropout_p=0.0, 
             is_causal=True,
             head_dim=None,
+            post_modulation_norm=False,
         ):
         super().__init__(
             model_dim, 
             num_heads, 
             mlp_dim, 
-            dropout_p, 
-            is_causal,
+            norm_eps=1e-6,
+            dropout_p=dropout_p,
+            is_causal=is_causal,
             head_dim=head_dim,
+            norm_affine=False,
         )
-        self.norm1 = nn.LayerNorm(model_dim, elementwise_affine=False)
-        self.norm2 = nn.LayerNorm(model_dim, elementwise_affine=False)
+        # upstream LeWM normalizes again inside each branch, after the modulation.
+        branch_norm = nn.LayerNorm if post_modulation_norm else nn.Identity
+        self.attention_norm = branch_norm(model_dim)
+        self.mlp_norm = branch_norm(model_dim)
         self.modulation = nn.Sequential(nn.SiLU(), nn.Linear(model_dim, 6 * model_dim))
         nn.init.zeros_(self.modulation[-1].weight)
         nn.init.zeros_(self.modulation[-1].bias)
@@ -62,9 +69,9 @@ class TransformerAdaLNZeroBlock(TransformerBlock):
             self.modulation(condition).chunk(6, dim=-1)
         )
         attn_input = self.norm1(x) * (1 + scale_attn) + shift_attn
-        x = x + gate_attn * self.attention(attn_input)
+        x = x + gate_attn * self.attention(self.attention_norm(attn_input))
         mlp_input = self.norm2(x) * (1 + scale_mlp) + shift_mlp
-        return x + gate_mlp * self.mlp(mlp_input)
+        return x + gate_mlp * self.mlp(self.mlp_norm(mlp_input))
 
 
 class MLP(nn.Module):
@@ -94,7 +101,7 @@ class MLP(nn.Module):
 class ActionEmbedder(nn.Module):
     def __init__(self, input_dim=10, hidden_dim=10, emb_dim=10, mlp_scale=4):
         super().__init__()
-        self.input_proj = nn.Linear(input_dim, hidden_dim) # just as in reference
+        self.input_proj = nn.Linear(input_dim, hidden_dim)  # just as in reference
         self.mlp = MLP(
             hidden_dim, 
             mlp_scale * emb_dim, 

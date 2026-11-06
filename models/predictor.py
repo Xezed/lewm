@@ -14,6 +14,7 @@ class Predictor(nn.Module):
         head_dim=64,
         mlp_dim=2048,
         dropout_p=0.1,
+        post_modulation_norm=False,
     ):
         super().__init__()
         self.pos_embed = nn.Parameter(torch.randn(1, num_frames, model_dim))
@@ -25,6 +26,7 @@ class Predictor(nn.Module):
                 dropout_p,
                 is_causal=True, 
                 head_dim=head_dim,
+                post_modulation_norm=post_modulation_norm,
             )
             for _ in range(depth)
         ])

@@ -6,6 +6,9 @@ from torch import nn
 from .transformer import TransformerBlock
 
 
+LAYER_NORM_EPS = 1e-12  # upstream huggingface
+
+
 class ViT(nn.Module):
     def __init__(
         self,
@@ -34,10 +37,15 @@ class ViT(nn.Module):
                 mlp_dim=int(model_dim * mlp_ratio),
                 is_causal=False, 
                 qkv_bias=True,
+                norm_eps=LAYER_NORM_EPS,
             )
             for _ in range(depth)
         ])
-        self.norm = nn.LayerNorm(model_dim)
+        self.norm = nn.LayerNorm(model_dim, eps=LAYER_NORM_EPS)
+        for module in self.modules():
+            if isinstance(module, (nn.Linear, nn.Conv2d)):
+                nn.init.trunc_normal_(module.weight, std=0.02)
+                nn.init.zeros_(module.bias)
         nn.init.trunc_normal_(self.cls_token, std=0.02)
         nn.init.trunc_normal_(self.pos_embed, std=0.02)
 

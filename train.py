@@ -41,6 +41,7 @@ class Config:
     mlp_dim: int = 2048
     proj_hidden_dim: int = 2048
     dropout_p: float = 0.1
+    post_modulation_norm: bool = False
     lr: float = 5e-5
     weight_decay: float = 1e-3
     warmup_fraction: float = 0.01
@@ -109,6 +110,7 @@ def build_model(config, action_dim):
         head_dim=config.head_dim, 
         mlp_dim=config.mlp_dim, 
         dropout_p=config.dropout_p,
+        post_modulation_norm=config.post_modulation_norm,
     )
     return LeWM(
         encoder, 
@@ -262,11 +264,11 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--resume", type=Path, help="Resume an epoch checkpoint using its saved config")
     for field in fields(Config):
-        parser.add_argument(
-            "--" + field.name.replace("_", "-"),
-            type=type(field.default),
-            default=argparse.SUPPRESS,
-        )
+        flag = "--" + field.name.replace("_", "-")
+        if isinstance(field.default, bool):  # type=bool would parse "False" as True
+            parser.add_argument(flag, action=argparse.BooleanOptionalAction, default=argparse.SUPPRESS)
+        else:
+            parser.add_argument(flag, type=type(field.default), default=argparse.SUPPRESS)
     args = vars(parser.parse_args())
     if resume_path := args.pop("resume"):
         checkpoint = torch.load(resume_path, map_location="cpu", weights_only=True)
