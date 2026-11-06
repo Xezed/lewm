@@ -1,0 +1,7 @@
+# Python 3.14
+torch==2.14.0
+torchvision==0.29.0
+einops==0.8.2
+h5py==3.16.0
+hdf5plugin==7.0.0
+numpy==2.5.1
