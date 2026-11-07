@@ -9,11 +9,12 @@ class TransformerBlock(nn.Module):
             model_dim,
             num_heads,
             mlp_dim,
-            norm_eps,
             dropout_p=0.0,
             is_causal=True,
             qkv_bias=False,
             head_dim=None,
+            *,
+            norm_eps,
             norm_affine=True,
         ):
         super().__init__()
@@ -50,10 +51,10 @@ class TransformerAdaLNZeroBlock(TransformerBlock):
             model_dim, 
             num_heads, 
             mlp_dim, 
-            norm_eps=1e-6,
             dropout_p=dropout_p,
             is_causal=is_causal,
             head_dim=head_dim,
+            norm_eps=1e-6,
             norm_affine=False,
         )
         # upstream LeWM normalizes again inside each branch, after the modulation.
