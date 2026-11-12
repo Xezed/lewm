@@ -23,7 +23,7 @@ class Config:
     dataset_path: str = "data/pusht_expert_train.h5"
     output_dir: str = "runs/lewm"
     seed: int = 3072
-    epochs: int = 100
+    epochs: int = 10  # as in the paper; upstream's config says 100
     batch_size: int = 128
     num_workers: int = 6
     train_split: float = 0.9
