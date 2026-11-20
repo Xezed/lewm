@@ -11,7 +11,10 @@ from torch.utils.data import DataLoader
 
 from datasets.hdf5 import HDF5Dataset, IMAGENET_MEAN, IMAGENET_STD
 from losses import SIGReg
-from train import Config, build_loaders, build_model, build_scheduler, evaluate, main, run, run_epoch
+from train import Config, build_loaders, build_model, build_scheduler, evaluate, main, run, run_epoch, split_episodes
+
+
+DATASET = Path(__file__).parents[1] / 'data' / 'pusht_expert_train.h5'
 
 
 def make_data(path):
@@ -24,6 +27,9 @@ def make_data(path):
         file['ep_offset'] = offsets
         file['pixels'] = rng.integers(0, 256, (count, 8, 8, 3), dtype=np.uint8)
         file['action'] = np.stack((np.arange(count), np.arange(count) * 2), axis=1).astype(np.float32)
+        states = rng.normal(size=(count, 7)).astype(np.float32)
+        states[offsets[2]] = states[offsets[0]]  # episodes 0 and 2 replay one demonstration
+        file['state'] = states
 
 
 def no_regularizer(embeddings):
@@ -129,6 +135,28 @@ class TrainingTests(unittest.TestCase):
         batch = next(iter(train))
         self.assertEqual(batch['image'].shape, (2, 3, 3, 8, 8))
         self.assertEqual(batch['action'].shape, (2, 3, 4))
+
+    def test_split_keeps_the_replays_of_a_demonstration_together(self):
+        config = self.config()
+        config.frameskip = 3  # windows span 9 frames: episode 2 fits exactly one, episode 3 none
+        val_sets = set()
+        for seed in range(10):
+            torch.manual_seed(seed)
+            train_ep_ids, val_ep_ids = split_episodes(config)
+            self.assertEqual(sorted(train_ep_ids + val_ep_ids), [0, 1, 2])
+            val_sets.add(frozenset(val_ep_ids))
+        # Episodes 0 and 2 share a start state, so they always land on the same side; the seed picks the side.
+        self.assertEqual(val_sets, {frozenset({0, 2}), frozenset({1})})
+
+    @unittest.skipUnless(DATASET.is_file(), 'needs data/pusht_expert_train.h5')
+    def test_pusht_validation_is_whole_blocks_of_replays(self):
+        torch.manual_seed(0)
+        train_ep_ids, val_ep_ids = split_episodes(Config(dataset_path=str(DATASET)))
+        self.assertEqual(sorted(train_ep_ids + val_ep_ids), list(range(18685)))
+        # The file stores each demonstration's 101 episodes consecutively: validation must take 19 such blocks whole.
+        val_blocks = sorted({episode // 101 for episode in val_ep_ids})
+        self.assertEqual(len(val_blocks), 19)
+        self.assertEqual(sorted(val_ep_ids), [101 * block + replay for block in val_blocks for replay in range(101)])
 
     def test_both_loaders_drop_incomplete_batches(self):
         config = self.config()

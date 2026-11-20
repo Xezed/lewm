@@ -26,7 +26,7 @@ class Config:
     epochs: int = 10  # as in the paper; upstream's config says 100
     batch_size: int = 128
     num_workers: int = 6
-    train_split: float = 0.9
+    train_split: float = 0.9  # of the demonstrations, each with all its replays
     history_size: int = 3
     num_preds: int = 1
     frameskip: int = 5
@@ -57,14 +57,18 @@ class Config:
 
 
 def split_episodes(config):
+    """Holds out whole demonstrations. The dataset replays each one 101 times from the same start state."""
     with h5py.File(config.dataset_path, "r") as file:
         ep_lengths = torch.from_numpy(file["ep_len"][:])
+        start_states = torch.from_numpy(file["state"][file["ep_offset"][:]])
     window_span = config.num_frames * config.frameskip
     eligible_ep_ids = torch.where(ep_lengths >= window_span)[0]
-    order = torch.randperm(len(eligible_ep_ids))
-    shuffled_ep_ids = eligible_ep_ids[order]
-    train_count = int(len(shuffled_ep_ids) * config.train_split)
-    return shuffled_ep_ids[:train_count].tolist(), shuffled_ep_ids[train_count:].tolist()
+    demo_start_states, ep_demo_ids = torch.unique(start_states[eligible_ep_ids], dim=0, return_inverse=True)
+    num_demos = len(demo_start_states)
+    shuffled_demo_ids = torch.randperm(num_demos)
+    train_demo_ids = shuffled_demo_ids[:int(num_demos * config.train_split)]
+    is_train = torch.isin(ep_demo_ids, train_demo_ids)
+    return eligible_ep_ids[is_train].tolist(), eligible_ep_ids[~is_train].tolist()
 
 
 def build_loaders(config, checkpoint=None):
