@@ -1,4 +1,5 @@
 import json
+import math
 import tempfile
 import unittest
 from pathlib import Path
@@ -224,6 +225,39 @@ class TrainingTests(unittest.TestCase):
                 self.assertAlmostEqual(metrics['sigreg_loss'], 0.5)
                 self.assertAlmostEqual(metrics['total_loss'], expected_pred_loss + 0.5)
 
+    def test_training_logs_the_mean_of_each_interval(self):
+        class ZeroPredictions(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.pred = torch.nn.Parameter(torch.zeros(1, 2, 1))
+
+            def forward(self, images, actions):
+                # times 0, the gradient is 0 too: the predictions stay 0 and a batch of images k has loss k^2
+                return dict(emb=images, pred=0 * self.pred.expand(images.shape[0], -1, -1))
+
+        config = self.config()
+        config.max_batches = 0
+        config.log_every = 2
+        Path(config.output_dir).mkdir()
+        model = ZeroPredictions()
+        optimizer = torch.optim.SGD(model.parameters(), lr=1)
+        scheduler = build_scheduler(optimizer, total_steps=8, warmup_fraction=0)
+        loader = [dict(image=torch.full((2, 3, 1), float(k)), action=torch.zeros(2, 3, 1)) for k in (1, 2, 3, 4)]
+        for _ in range(2):
+            metrics = run_epoch(model, no_regularizer, loader, config, torch.device('cpu'), optimizer, scheduler)
+        run_epoch(model, no_regularizer, loader, config, torch.device('cpu'))  # validation logs nothing
+        lines = (Path(config.output_dir) / 'steps.jsonl').read_text().splitlines()
+        records = [json.loads(line) for line in lines]
+        self.assertEqual([record['step'] for record in records], [2, 4, 6, 8])  # counted across epochs
+        self.assertEqual([record['pred_loss'] for record in records], [2.5, 12.5, 2.5, 12.5])
+        self.assertEqual(metrics['pred_loss'], 7.5)  # the epoch's mean still covers all its batches
+        for record in records:
+            # the learning rate of the next step
+            self.assertAlmostEqual(record['lr'], 0.5 * (1 + math.cos(math.pi * record['step'] / 8)))
+            self.assertEqual(record['total_loss'], record['pred_loss'])
+            self.assertGreater(record['windows_per_s'], 0)
+            self.assertTrue(0 <= record['data_wait'] <= 1)
+
     def test_training_fits_a_fixed_batch(self):
         config = self.config()
         config.max_batches = 0
@@ -325,26 +359,39 @@ class TrainingTests(unittest.TestCase):
         self.assertEqual(first_metrics, second_metrics)
 
     @patch('torch.cuda.is_available', return_value=False)
-    def test_best_checkpoint_keeps_lower_validation_loss_epoch(self, _cuda_available):
-        config = self.config('best')
-        config.max_batches = 1
+    def test_each_epoch_saves_its_weights_for_planning(self, _cuda_available):
+        epoch_end_states = []
+
+        def record_weights_then_evaluate(model, *args):
+            epoch_end_states.append({name: value.clone() for name, value in model.state_dict().items()})
+            return evaluate(model, *args)
+
+        with patch('train.evaluate', side_effect=record_weights_then_evaluate):
+            run(self.config('weights'))
+
+        run_dir = self.root / 'weights'
+        latest = torch.load(run_dir / 'latest.pt', weights_only=True)
+        self.assertEqual(len(epoch_end_states), 2)
+        for epoch, state in enumerate(epoch_end_states, start=1):
+            weights = torch.load(run_dir / f'epoch_{epoch:02d}.pt', weights_only=True)
+            # what eval.py reads; the optimizer's state stays out
+            self.assertEqual(set(weights), {'model', 'config', 'epoch', 'action_stats', 'val_ep_ids'})
+            self.assertEqual(weights['epoch'], epoch)
+            torch.testing.assert_close(weights['model'], state, rtol=0, atol=0)
+            torch.testing.assert_close(weights['action_stats'], latest['action_stats'], rtol=0, atol=0)
+            self.assertEqual(weights['val_ep_ids'], latest['val_ep_ids'])
+
+    @patch('torch.cuda.is_available', return_value=False)
+    def test_each_epoch_logs_its_validation_losses(self, _cuda_available):
+        config = self.config('validation')
         validation_metrics = [
             dict(total_loss=1.0, pred_loss=1.0, sigreg_loss=0.0),
             dict(total_loss=2.0, pred_loss=2.0, sigreg_loss=0.0),
         ]
         with patch('train.evaluate', side_effect=validation_metrics):
-            model = run(config)
-
-        best = torch.load(self.root / 'best/best.pt', weights_only=True)
-        latest = torch.load(self.root / 'best/latest.pt', weights_only=True)
-        self.assertEqual(best['epoch'], 1)
-        self.assertEqual(latest['epoch'], 2)
-        self.assertEqual(best['best_val_loss'], 1.0)
-        self.assertEqual(latest['best_val_loss'], 1.0)
-        self.assertFalse(any(
-            torch.equal(best['model'][name], latest['model'][name])
-            for name, _ in model.named_parameters()
-        ))
+            run(config)
+        lines = (Path(config.output_dir) / 'metrics.jsonl').read_text().splitlines()
+        self.assertEqual([json.loads(line)['val'] for line in lines], validation_metrics)
 
     @patch('torch.cuda.is_available', return_value=False)
     def test_cpu_fallback_and_checkpoint_resume(self, _cuda_available):
@@ -370,13 +417,11 @@ class TrainingTests(unittest.TestCase):
         resumed = torch.load(interrupted_dir / 'latest.pt', weights_only=True)
         self.assertEqual(full['scheduler'], resumed['scheduler'])
         self.assertEqual(full['epoch'], resumed['epoch'])
-        self.assertEqual(full['best_val_loss'], resumed['best_val_loss'])
         self.assertTrue(torch.equal(full['torch_rng'], resumed['torch_rng']))
         torch.testing.assert_close(full['model'], resumed['model'], rtol=0, atol=0)
         metrics = (interrupted_dir / 'metrics.jsonl').read_text()
         self.assertEqual(metrics, (full_dir / 'metrics.jsonl').read_text())
         self.assertEqual([json.loads(line)['epoch'] for line in metrics.splitlines()], [1, 2])
-        self.assertTrue((interrupted_dir / 'best.pt').is_file())
 
     @unittest.skipUnless(
         torch.cuda.is_available() and torch.cuda.is_bf16_supported(including_emulation=False),

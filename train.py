@@ -4,7 +4,7 @@ import math
 from dataclasses import asdict, dataclass, fields
 from itertools import islice
 from pathlib import Path
-import shutil
+import time
 
 import h5py
 import torch
@@ -50,10 +50,14 @@ class Config:
     knots: int = 17
     num_proj: int = 1024
     max_batches: int = 0  # nonzero for smoke test
+    log_every: int = 200
 
     @property
     def num_frames(self) -> int:
         return self.history_size + self.num_preds
+
+
+LOSS_NAMES = ("total_loss", "pred_loss", "sigreg_loss")
 
 
 def split_episodes(config):
@@ -143,9 +147,14 @@ def build_scheduler(optimizer, total_steps, warmup_fraction):
 def run_epoch(model, sigreg, loader, config, device, optimizer=None, scheduler=None):
     is_training = optimizer is not None
     model.train(is_training)
-    metric_totals = dict(total_loss=0.0, pred_loss=0.0, sigreg_loss=0.0)
     num_batches = config.max_batches or len(loader)
-    for batch in islice(loader, num_batches):
+    # Summed on the device: reading the losses with .item() every step would make the CPU wait for the GPU each time.
+    epoch_sums = torch.zeros(len(LOSS_NAMES), dtype=torch.float64, device=device)
+    interval_sums = torch.zeros_like(epoch_sums)
+    interval_start = wait_start = time.perf_counter()
+    data_wait = 0.0
+    for step, batch in enumerate(islice(loader, num_batches), start=1):
+        data_wait += time.perf_counter() - wait_start
         images = batch["image"].to(device, non_blocking=True)
         actions = batch["action"].to(device, non_blocking=True)
         if is_training:
@@ -161,10 +170,30 @@ def run_epoch(model, sigreg, loader, config, device, optimizer=None, scheduler=N
             torch.nn.utils.clip_grad_norm_(model.parameters(), config.grad_clip)
             optimizer.step()
             scheduler.step()
-        metric_totals["total_loss"] += total_loss.item()
-        metric_totals["pred_loss"] += pred_loss.item()
-        metric_totals["sigreg_loss"] += sigreg_loss.item()
-    return {name: total / num_batches for name, total in metric_totals.items()}
+        losses = torch.stack((total_loss, pred_loss, sigreg_loss)).detach().double()
+        epoch_sums += losses
+        interval_sums += losses
+        if is_training and step % config.log_every == 0:
+            loss_means = (interval_sums / config.log_every).tolist()  # waits for the GPU, so the time below is real
+            seconds = time.perf_counter() - interval_start
+            record = dict(step=scheduler.last_epoch, lr=scheduler.get_last_lr()[0])
+            record.update(zip(LOSS_NAMES, loss_means))
+            record.update(
+                windows_per_s=round(config.log_every * config.batch_size / seconds),
+                data_wait=round(data_wait / seconds, 3),  # the share of the time spent waiting for batches
+            )
+            log(Path(config.output_dir) / "steps.jsonl", record)
+            interval_sums.zero_()
+            interval_start, data_wait = time.perf_counter(), 0.0
+        wait_start = time.perf_counter()
+    return dict(zip(LOSS_NAMES, (epoch_sums / num_batches).tolist()))
+
+
+def log(path, record):
+    line = json.dumps(record)
+    print(line, flush=True)
+    with open(path, "a") as file:
+        file.write(line + "\n")
 
 
 @torch.no_grad()
@@ -184,11 +213,9 @@ def save_checkpoint(
         optimizer, 
         scheduler, 
         config, 
-        epoch, 
-        best_val_loss,
+        epoch,
         train_dataset,
-        val_dataset, 
-        is_best_epoch,
+        val_dataset,
     ):
     checkpoint = dict(
         model=model.state_dict(),
@@ -196,7 +223,6 @@ def save_checkpoint(
         scheduler=scheduler.state_dict(),
         config=asdict(config),
         epoch=epoch,
-        best_val_loss=best_val_loss,
         train_ep_ids=train_dataset.episode_ids.tolist(),
         val_ep_ids=val_dataset.episode_ids.tolist(),
         action_stats=(train_dataset.action_mean, train_dataset.action_std),
@@ -204,8 +230,9 @@ def save_checkpoint(
         cuda_rng=torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None,
     )
     torch.save(checkpoint, path)
-    if is_best_epoch:
-        shutil.copy2(path, path.with_name('best.pt'))
+    # For eval.py: the weights and what planning needs, without the optimizer's state, which is twice their size.
+    weights = {key: checkpoint[key] for key in ("model", "config", "epoch", "action_stats", "val_ep_ids")}
+    torch.save(weights, path.with_name(f"epoch_{epoch:02d}.pt"))
 
 
 def run(config, checkpoint=None):
@@ -217,13 +244,18 @@ def run(config, checkpoint=None):
     optimizer = torch.optim.AdamW(model.parameters(), lr=config.lr, weight_decay=config.weight_decay)
     steps_per_epoch = config.max_batches or len(train_loader)
     scheduler = build_scheduler(optimizer, config.epochs * steps_per_epoch, config.warmup_fraction)
-    start_epoch, best_val_loss = 0, float("inf")
+    print(
+        f"{len(train_loader.dataset):,} training windows, {len(val_loader.dataset):,} validation windows, "
+        f"{steps_per_epoch:,} steps per epoch",
+        flush=True,
+    )
+    start_epoch = 0
 
     if checkpoint:
         model.load_state_dict(checkpoint["model"])
         optimizer.load_state_dict(checkpoint["optimizer"])
         scheduler.load_state_dict(checkpoint["scheduler"])
-        start_epoch, best_val_loss = checkpoint["epoch"], checkpoint["best_val_loss"]
+        start_epoch = checkpoint["epoch"]
         torch.set_rng_state(checkpoint["torch_rng"])
         if checkpoint["cuda_rng"]:
             torch.cuda.set_rng_state_all(checkpoint["cuda_rng"])
@@ -231,7 +263,6 @@ def run(config, checkpoint=None):
     output_dir = Path(config.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     for epoch in range(start_epoch, config.epochs):
-        epoch_start_lr = optimizer.param_groups[0]["lr"]
         train_metrics = run_epoch(
             model,
             sigreg,
@@ -243,23 +274,18 @@ def run(config, checkpoint=None):
         )
         val_metrics = evaluate(model, sigreg, val_loader, config, device)
         
-        record = dict(epoch=epoch + 1, lr=epoch_start_lr, train=train_metrics, val=val_metrics)
-        with (output_dir / "metrics.jsonl").open("a") as file:
-            file.write(json.dumps(record) + "\n")
+        record = dict(epoch=epoch + 1, train=train_metrics, val=val_metrics)
+        log(output_dir / "metrics.jsonl", record)
 
-        is_best_epoch = val_metrics["total_loss"] < best_val_loss
-        best_val_loss = min(best_val_loss, val_metrics["total_loss"])
         save_checkpoint(
-            output_dir / "latest.pt", 
-            model, 
-            optimizer, 
+            output_dir / "latest.pt",
+            model,
+            optimizer,
             scheduler,
             config,
-            epoch + 1, 
-            best_val_loss, 
-            train_loader.dataset, 
-            val_loader.dataset, 
-            is_best_epoch,
+            epoch + 1,
+            train_loader.dataset,
+            val_loader.dataset,
         )
     return model
 
