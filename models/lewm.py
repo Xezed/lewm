@@ -23,18 +23,19 @@ class LeWM(nn.Module):
         self.emb_projector = MLP(model_dim, proj_hidden_dim, model_dim, norm_fn=nn.BatchNorm1d)
         self.pred_projector = MLP(model_dim, proj_hidden_dim, model_dim, norm_fn=nn.BatchNorm1d)
 
+    def encode(self, images):
+        """Images (B, T, C, H, W) -> embeddings (B, T, D)."""
+        emb = self.emb_projector(self.encoder(rearrange(images, "b t c h w -> (b t) c h w")))
+        return rearrange(emb, "(b t) d -> b t d", b=images.shape[0])
+
+    def predict(self, emb, actions):
+        """Embeddings (B, T, D) and actions (B, T, action_dim) -> predicted next embeddings (B, T, D)."""
+        pred = self.predictor(emb, self.action_encoder(actions))
+        pred = self.pred_projector(rearrange(pred, "b t d -> (b t) d"))
+        return rearrange(pred, "(b t) d -> b t d", b=emb.shape[0])
+
     def forward(self, images, actions):
         """Images (B, T, C, H, W), actions (B, T, action_dim)."""
-
-        batch_size, num_frames = images.shape[:2]
-        context_len = num_frames - self.num_preds
-        images = rearrange(images, "b t c h w -> (b t) c h w")
-        emb = self.emb_projector(self.encoder(images))
-        emb = rearrange(emb, "(b t) d -> b t d", b=batch_size)
-
-        action_emb = self.action_encoder(actions[:, :context_len])
-        pred = self.predictor(emb[:, :context_len], action_emb)
-        pred = self.pred_projector(rearrange(pred, "b t d -> (b t) d"))
-        pred = rearrange(pred, "(b t) d -> b t d", b=batch_size)
-
-        return {"emb": emb, "pred": pred}
+        context_len = images.shape[1] - self.num_preds
+        emb = self.encode(images)
+        return {"emb": emb, "pred": self.predict(emb[:, :context_len], actions[:, :context_len])}
