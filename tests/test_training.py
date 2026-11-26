@@ -12,7 +12,7 @@ from torch.utils.data import DataLoader
 
 from datasets.hdf5 import HDF5Dataset, IMAGENET_MEAN, IMAGENET_STD
 from losses import SIGReg
-from train import Config, build_loaders, build_model, build_scheduler, evaluate, main, run, run_epoch, split_episodes
+from train import Config, build_loaders, build_model, build_scheduler, main, run, run_epoch, split_episodes, validate
 
 
 DATASET = Path(__file__).parents[1] / 'data' / 'pusht_expert_train.h5'
@@ -328,7 +328,7 @@ class TrainingTests(unittest.TestCase):
         self.assertAlmostEqual(model.pred.norm().item(), config.grad_clip, places=6)
 
     @patch('torch.cuda.is_available', return_value=False)
-    def test_evaluation_is_repeatable_and_preserves_cpu_rng(self, _cuda_available):
+    def test_validation_is_repeatable_and_preserves_cpu_rng(self, _cuda_available):
         config = self.config()
         train_loader, val_loader = build_loaders(config)
         self.addCleanup(train_loader.dataset.close)
@@ -346,14 +346,14 @@ class TrainingTests(unittest.TestCase):
         self.addCleanup(hook.remove)
         with torch.enable_grad():
             rng_before = torch.get_rng_state().clone()
-            first_metrics = evaluate(model, sigreg, val_loader, config, device)
+            first_metrics = validate(model, sigreg, val_loader, config, device)
             self.assertTrue(torch.is_grad_enabled())
             self.assertTrue(torch.equal(torch.get_rng_state(), rng_before))
 
             # Different surrounding RNG states must not change validation projections.
             torch.rand(11)
             rng_before = torch.get_rng_state().clone()
-            second_metrics = evaluate(model, sigreg, val_loader, config, device)
+            second_metrics = validate(model, sigreg, val_loader, config, device)
             self.assertTrue(torch.is_grad_enabled())
             self.assertTrue(torch.equal(torch.get_rng_state(), rng_before))
         self.assertEqual(first_metrics, second_metrics)
@@ -362,11 +362,11 @@ class TrainingTests(unittest.TestCase):
     def test_each_epoch_saves_its_weights_for_planning(self, _cuda_available):
         epoch_end_states = []
 
-        def record_weights_then_evaluate(model, *args):
+        def record_weights_then_validate(model, *args):
             epoch_end_states.append({name: value.clone() for name, value in model.state_dict().items()})
-            return evaluate(model, *args)
+            return validate(model, *args)
 
-        with patch('train.evaluate', side_effect=record_weights_then_evaluate):
+        with patch('train.validate', side_effect=record_weights_then_validate):
             run(self.config('weights'))
 
         run_dir = self.root / 'weights'
@@ -388,7 +388,7 @@ class TrainingTests(unittest.TestCase):
             dict(total_loss=1.0, pred_loss=1.0, sigreg_loss=0.0),
             dict(total_loss=2.0, pred_loss=2.0, sigreg_loss=0.0),
         ]
-        with patch('train.evaluate', side_effect=validation_metrics):
+        with patch('train.validate', side_effect=validation_metrics):
             run(config)
         lines = (Path(config.output_dir) / 'metrics.jsonl').read_text().splitlines()
         self.assertEqual([json.loads(line)['val'] for line in lines], validation_metrics)

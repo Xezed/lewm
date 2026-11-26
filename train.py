@@ -197,7 +197,7 @@ def log(path, record):
 
 
 @torch.no_grad()
-def evaluate(model, sigreg, loader, config, device):
+def validate(model, sigreg, loader, config, device):
     cuda_devices = [device] if device.type == "cuda" else []
     with torch.random.fork_rng(devices=cuda_devices):
         torch.random.default_generator.manual_seed(config.seed + 3)
@@ -272,7 +272,7 @@ def run(config, checkpoint=None):
             optimizer=optimizer,
             scheduler=scheduler,
         )
-        val_metrics = evaluate(model, sigreg, val_loader, config, device)
+        val_metrics = validate(model, sigreg, val_loader, config, device)
         
         record = dict(epoch=epoch + 1, train=train_metrics, val=val_metrics)
         log(output_dir / "metrics.jsonl", record)
