@@ -5,3 +5,7 @@ einops==0.8.2
 h5py==3.16.0
 hdf5plugin==7.0.0
 numpy==2.5.1
+# eval.py: the PushT environment, pinned to the versions of the stable-worldmodel setup it was checked against
+pygame==2.6.1
+pymunk==7.3.0
+opencv-python-headless==4.13.0.92
