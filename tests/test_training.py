@@ -182,10 +182,12 @@ class TrainingTests(unittest.TestCase):
         train, val = build_loaders(config)
         self.addCleanup(train.dataset.close)
         self.addCleanup(val.dataset.close)
-        expected = val.dataset[0]  # opens the HDF5 file in this process
+        windows = [val.dataset[index] for index in range(len(val.dataset))]  # opens the HDF5 file in this process
         batch = next(iter(val))
-        torch.testing.assert_close(batch['image'][0], expected['image'])
-        torch.testing.assert_close(batch['action'][0], expected['action'])
+        # The loader shuffles, so find the window by its actions, which differ for every window of the synthetic data.
+        matches = [window for window in windows if torch.equal(window['action'], batch['action'][0])]
+        self.assertEqual(len(matches), 1)
+        torch.testing.assert_close(batch['image'][0], matches[0]['image'])
 
     def test_warmup_cosine_schedule(self):
         optimizer = torch.optim.SGD([torch.nn.Parameter(torch.zeros(1))], lr=1)
@@ -357,6 +359,35 @@ class TrainingTests(unittest.TestCase):
             self.assertTrue(torch.is_grad_enabled())
             self.assertTrue(torch.equal(torch.get_rng_state(), rng_before))
         self.assertEqual(first_metrics, second_metrics)
+
+    @patch('torch.cuda.is_available', return_value=False)
+    def test_validation_shuffles_its_windows_the_same_way_every_epoch(self, _cuda_available):
+        class RecordsWindows(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.start_rows = []
+
+            def forward(self, images, actions):
+                self.start_rows += actions[:, 0, 0].tolist()  # the synthetic actions count the dataset's rows
+                return dict(emb=images, pred=images[:, 1:])
+
+        config = self.config()
+        config.max_batches = 0
+        checkpoint = dict(train_ep_ids=[1], val_ep_ids=[0, 2], action_stats=(torch.zeros(2), torch.ones(2)))
+        train_loader, val_loader = build_loaders(config, checkpoint)
+        self.addCleanup(train_loader.dataset.close)
+        self.addCleanup(val_loader.dataset.close)
+        epochs = []
+        for _ in range(2):
+            model = RecordsWindows()
+            validate(model, no_regularizer, val_loader, config, torch.device('cpu'))
+            epochs.append(model.start_rows)
+            torch.rand(11)  # training moves the RNG between validations
+        self.assertEqual(epochs[0], epochs[1])
+        # In order, a batch would be consecutive windows of one replay, which SIGReg never finds Gaussian.
+        self.assertEqual(len(epochs[0]), 8)
+        self.assertNotEqual(epochs[0], [0, 1, 2, 3, 4, 22, 23, 24])
+        self.assertTrue(set(epochs[0]) <= {0, 1, 2, 3, 4, 22, 23, 24, 25})
 
     @patch('torch.cuda.is_available', return_value=False)
     def test_each_epoch_saves_its_weights_for_planning(self, _cuda_available):

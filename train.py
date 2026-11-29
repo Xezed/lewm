@@ -92,13 +92,16 @@ def build_loaders(config, checkpoint=None):
     )
     loader_options = dict(
         batch_size=config.batch_size,
+        # Validation too: SIGReg judges each batch, and consecutive windows of one replay never look Gaussian.
+        # validate() reseeds the RNG, so every epoch validates on the same batches.
+        shuffle=True,
         num_workers=config.num_workers,
         pin_memory=torch.cuda.is_available(),
         drop_last=True,
         multiprocessing_context="spawn" if config.num_workers else None,
     )
-    train_loader = DataLoader(train_dataset, shuffle=True, **loader_options)
-    val_loader = DataLoader(val_dataset, shuffle=False, **loader_options)
+    train_loader = DataLoader(train_dataset, **loader_options)
+    val_loader = DataLoader(val_dataset, **loader_options)
     return train_loader, val_loader
 
 
