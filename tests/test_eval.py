@@ -324,6 +324,36 @@ class EvaluationTests(unittest.TestCase):
         self.assertEqual(results["held_out"], [episode == 1 for episode in results["episodes"]])
         self.assertEqual(set(results["held_out"]), {True, False})
 
+    def test_held_out_episodes_path_draws_every_episode_from_the_demonstrations_a_run_held_out(self):
+        for stem, val_ep_ids in (("epoch_03", [1]), ("epoch_04", [0])):
+            checkpoint = dict(
+                model=self.model.state_dict(),
+                config=self.train_config.__dict__,
+                action_stats=self.action_stats,
+                val_ep_ids=val_ep_ids,
+            )
+            torch.save(checkpoint, self.root / f"{stem}.pt")
+        options = dict(
+            held_out_episodes_path=self.root / "epoch_03.pt",
+            dataset_path=self.path,
+            num_episodes=4,  # all the starts of episode 1 that upstream's sampling can draw
+            budget=2,
+            horizon=1,
+            num_samples=8,
+            num_iterations=2,
+            num_elites=4,
+            device="cpu",
+        )
+        argv = ["eval.py"] + [f"--{name.replace('_', '-')}={value}" for name, value in options.items()]
+        # that run's own model, then one that trained on episode 1, as the official weights trained on everything
+        for stem, held_out in (("epoch_03", True), ("epoch_04", False)):
+            with patch("sys.argv", argv + [f"--checkpoint={self.root / stem}.pt"]):
+                planning.main()
+            # a file of its own, so it doesn't overwrite the evaluation on upstream's episodes
+            results = json.loads((self.root / f"eval_{stem}_held_out_seed42.json").read_text())
+            self.assertEqual(results["episodes"], [1, 1, 1, 1])
+            self.assertEqual(results["held_out"], [held_out] * 4)
+
 
 if __name__ == "__main__":
     unittest.main()

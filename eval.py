@@ -28,6 +28,7 @@ class EvalConfig:
     num_samples: int = 300  # candidate plans per iteration of the cross-entropy method
     num_iterations: int = 30
     num_elites: int = 30  # the lowest-cost candidates, which the next iteration's Gaussian is fit to
+    held_out_episodes_path: str = ""  # a train.py checkpoint: plan only the episodes its run held out
     device: str = "cuda" if torch.cuda.is_available() else "cpu"
 
 
@@ -48,11 +49,13 @@ def load_checkpoint(config):
     return model.eval(), train_config, action_stats, val_ep_ids
 
 
-def sample_episodes(dataset_path, num_episodes, goal_offset, seed):
+def sample_episodes(dataset_path, num_episodes, goal_offset, seed, episode_ids=None):
     with h5py.File(dataset_path, "r") as file:
         episode_idx, step_idx = file["episode_idx"][:], file["step_idx"][:]
         max_start_step = file["ep_len"][:] - goal_offset - 1
     valid_rows = np.flatnonzero(step_idx <= max_start_step[episode_idx])
+    if episode_ids:
+        valid_rows = valid_rows[np.isin(episode_idx[valid_rows], episode_ids)]
     # Upstream's `- 1` never picks the last valid row
     # unsorted, the official weights score 46/50 instead of 48/50
     picks = np.random.default_rng(seed).choice(len(valid_rows) - 1, size=num_episodes, replace=False)
@@ -140,13 +143,29 @@ def evaluate(model, train_config, action_stats, config, episodes):
     return success
 
 
+def get_default_results_path(checkpoint, seed, is_held_out):
+    checkpoint_path = WEIGHTS_PATH if checkpoint == "official" else Path(checkpoint)
+    sampled_from = "_held_out" if is_held_out else ""
+    return checkpoint_path.with_name(f"eval_{checkpoint_path.stem}{sampled_from}_seed{seed}.json")
+
+
 def main():
     parser = argparse.ArgumentParser()
     for field in fields(EvalConfig):
         parser.add_argument("--" + field.name.replace("_", "-"), type=type(field.default), default=field.default)
     config = EvalConfig(**vars(parser.parse_args()))
     model, train_config, action_stats, val_ep_ids = load_checkpoint(config)
-    episode_ids, start_steps = sample_episodes(config.dataset_path, config.num_episodes, config.goal_offset, config.seed)
+    if config.held_out_episodes_path:
+        pool_ep_ids = torch.load(config.held_out_episodes_path, map_location="cpu", weights_only=True)["val_ep_ids"]
+    else:
+        pool_ep_ids = None  # upstream's episodes, from the whole file
+    episode_ids, start_steps = sample_episodes(
+        config.dataset_path,
+        config.num_episodes,
+        config.goal_offset,
+        config.seed,
+        episode_ids=pool_ep_ids,
+    )
     with h5py.File(config.dataset_path, "r") as file:
         episodes = [
             load_episode(file, episode_id, start_step, config.goal_offset)
@@ -164,12 +183,11 @@ def main():
         held_out=held_out.tolist(),
         seconds=time.time() - start_time,
     )
-    checkpoint_path = WEIGHTS_PATH if config.checkpoint == "official" else Path(config.checkpoint)
-    default_name = f"eval_{checkpoint_path.stem}_seed{config.seed}.json"
-    output_path = Path(config.output_path) if config.output_path else checkpoint_path.with_name(default_name)
+    default_path = get_default_results_path(config.checkpoint, config.seed, is_held_out=bool(config.held_out_episodes_path))
+    output_path = Path(config.output_path) if config.output_path else default_path
     output_path.write_text(json.dumps(results, indent=1))
     print(f"success rate {results['success_rate']:.1f}% over {len(success)} episodes; written to {output_path}")
-    if held_out.any():
+    if held_out.any() and not held_out.all():
         print(
             f"{success[~held_out].sum()}/{(~held_out).sum()} from trained demonstrations, "
             f"{success[held_out].sum()}/{held_out.sum()} from held-out ones"
