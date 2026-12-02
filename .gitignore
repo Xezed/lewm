@@ -1,6 +1,10 @@
 .vscode
 data
 *.pyc
-runs/
-checkpoints/
+runs/*
+!runs/faithful
+!runs/default
+runs/*/*.pt
+checkpoints/*/*
+!checkpoints/*/eval_*.json
 .DS_Store
