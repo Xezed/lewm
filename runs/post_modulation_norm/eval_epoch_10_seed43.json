@@ -1,6 +1,6 @@
 {
  "config": {
-  "checkpoint": "runs/default/epoch_10.pt",
+  "checkpoint": "runs/post_modulation_norm/epoch_10.pt",
   "dataset_path": "data/pusht_expert_train.h5",
   "output_path": "",
   "seed": 43,
@@ -14,7 +14,7 @@
   "held_out_episodes_path": "",
   "device": "cpu"
  },
- "success_rate": 94.0,
+ "success_rate": 96.0,
  "episodes": [
   90,
   313,
@@ -168,7 +168,7 @@
   true,
   true,
   true,
-  false,
+  true,
   true
  ],
  "held_out": [
@@ -223,5 +223,5 @@
   false,
   false
  ],
- "seconds": 233.30001091957092
+ "seconds": 224.07079195976257
 }

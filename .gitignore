@@ -2,8 +2,8 @@
 data
 *.pyc
 runs/*
-!runs/faithful
-!runs/default
+!runs/post_modulation_norm
+!runs/without_post_modulation_norm
 runs/*/*.pt
 checkpoints/*/*
 !checkpoints/*/eval_*.json

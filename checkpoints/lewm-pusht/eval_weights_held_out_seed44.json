@@ -11,7 +11,7 @@
   "num_samples": 300,
   "num_iterations": 30,
   "num_elites": 30,
-  "held_out_episodes_path": "runs/faithful/epoch_10.pt",
+  "held_out_episodes_path": "runs/post_modulation_norm/epoch_10.pt",
   "device": "cpu"
  },
  "success_rate": 84.0,
