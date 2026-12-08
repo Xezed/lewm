@@ -104,7 +104,7 @@ episode by episode, and the two sets are redrawn separately.
 | `losses.py` | SIGReg: Epps–Pulley test of 1,024 random 1-D projections against N(0, 1) |
 | `datasets/hdf5.py` | windows of 4 frames 5 steps apart, 3 of context and 1 to predict, with the 5 actions between consecutive frames as one 10-number block; actions normalized |
 | `train.py` | AdamW, warm-up + cosine, bf16 autocast with SIGReg in fp32, exact resume, weights kept for every epoch |
-| `pusht.py` | the PushT table: pymunk physics and pygame rendering, copied from stable-worldmodel |
+| `pusht.py` | the PushT table: pymunk physics and pygame rendering, adapted from stable-worldmodel |
 | `eval.py` | upstream's planning protocol: MPC with the cross-entropy method in embedding space, on upstream's episodes or held-out ones |
 | `upstream.py` | downloads the official weights and renames their tensors for this code |
 | `tests/` | 68 tests, 4 s |
